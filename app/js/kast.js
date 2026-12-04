@@ -55,19 +55,36 @@ const aantalRijen = (p) => Math.max(p.kastRijen || 1, ...alleModules(p).map((m) 
 const driefasig = (p) => String(p.aansluiting?.net || '').startsWith('3') || alleModules(p).some((m) => isGroep(m.n) && Number(m.n.polen) >= 3);
 
 /** Een module naar een andere rij of een plaats opschuiven; de rij krijgt daarna vaste plaatsen 0, 1, 2, … */
-function verplaats(p, id, { rij, stap = 0 }) {
+function verplaats(p, id, { rij, stap = 0, naar = null }) {
   const mods = alleModules(p);
   const m = mods.find((x) => x.n.id === id);
   if (!m) return;
   const naarRij = rij ?? m.rij;
   const huidig = mods.filter((x) => x.rij === m.rij).sort(opVolgorde);
   const lijst = mods.filter((x) => x.rij === naarRij && x.n.id !== id).sort(opVolgorde);
-  const index = naarRij === m.rij ? Math.max(0, Math.min(lijst.length, huidig.indexOf(m) + stap)) : lijst.length;
+  const index = naar != null ? Math.max(0, Math.min(lijst.length, naar))
+    : naarRij === m.rij ? Math.max(0, Math.min(lijst.length, huidig.indexOf(m) + stap)) : lijst.length;
   // Wat nog op de oude rij staat, krijgt ook een vaste plaats (anders zou het met zijn differentieel mee verhuizen).
   if (naarRij !== m.rij) huidig.filter((x) => x !== m).forEach((x, i) => { x.n.kast = { rij: m.rij, plek: i }; });
   lijst.splice(index, 0, m);
   lijst.forEach((x, i) => { x.n.kast = { rij: naarRij, plek: i }; });
 }
+/**
+ * De volgorde in het ééndraadschema gelijk zetten met de kast: binnen elk differentieel (en op het hoofdbord) staan de
+ * kringen en differentiëlen in de volgorde van de kast, rij per rij, van links naar rechts. Zo volgen ook de letters.
+ */
+export function volgordeNaarKast(p) {
+  const plaats = new Map(alleModules(p).map((m) => [m.n.id, m]));
+  const sleutel = (n) => plaats.get(n.id);
+  const sorteer = (lijst) => {
+    lijst.sort((a, b) => { const x = sleutel(a); const y = sleutel(b); return (x.rij - y.rij) || (x.plek - y.plek) || (x.volg - y.volg); });
+    for (const n of lijst) if (isGroep(n)) sorteer(n.kinderen);
+  };
+  sorteer(p.kinderen);
+}
+/** Een wijziging aan de opstelling of de kabels, waarna het ééndraadschema de volgorde van de kast volgt. */
+const kastWijzig = (fn) => wijzig((p) => { fn(p); volgordeNaarKast(p); });
+
 /** Een module een vaste plaats geven, zodat ze niet verschuift als haar kabel naar een ander differentieel gaat. */
 function vast(p, id) {
   const m = alleModules(p).find((x) => x.n.id === id);
@@ -112,7 +129,7 @@ function teken() {
     }).join('');
     rijen.push(`<div class="km-rij"><div class="km-rijkop"><b>Rij ${r}</b>
       <span class="km-rechts"><button data-diff="${r}">+ Differentieel</button><button data-auto="${r}">+ Automaat</button>${r === aantalRijen(p) && r > 1 && !opRij.length ? `<button data-rijweg="${r}">Rij weg</button>` : ''}</span></div>
-      <div class="km-rail">${inhoud || '<span class="km-leeg">Lege rij: tik op <b>+ Differentieel</b> of <b>+ Automaat</b>.</span>'}</div></div>`);
+      <div class="km-rail" data-rij="${r}">${inhoud || '<span class="km-leeg">Lege rij: tik op <b>+ Differentieel</b> of <b>+ Automaat</b>.</span>'}</div></div>`);
   }
   const kringen = mods.filter((m) => !isGroep(m.n)).sort((a, b) => (a.rij - b.rij) || opVolgorde(a, b));
   const fasen = driefasig(p) ? ['L1', 'L2', 'L3'].map((f) => `${f}: ${kringen.filter((m) => m.n.automaat.fase === f).length}`).join(' · ') + ` · zonder fase: ${kringen.filter((m) => !m.n.automaat.fase).length}` : '';
@@ -121,8 +138,8 @@ function teken() {
       <div class="km-kop"><h2>Verdeelkast</h2><span class="km-info">Hoofdschakelaar ${esc(h.polen)}P ${esc(h.stroom)} A${h.beveiliging === 'differentieel' ? ` · Δ${esc(h.gevoeligheid)} mA` : ''}</span>
         <span class="km-rechts"><button id="km-kabel" class="${kabelModus ? 'km-hoofd' : ''}">🔌 Kabel trekken</button><button id="km-rij">+ Rij</button><button class="km-hoofd" id="km-schema">Naar ééndraadschema</button></span></div>
       <p class="km-uitleg">${kabelModus
-        ? (kabelVan ? `Tik nu op de automaten (of differentiëlen) die <b>${esc(code.get(kabelVan) || '')}</b> voedt. Tik op <b>🔌 Kabel trekken</b> als je klaar bent.` : 'Tik op het <b>differentieel</b> waar de kabel vertrekt.')
-        : 'Zet differentiëlen en automaten waar je wil, zoals in de echte kast. De gekleurde kabels tonen welke differentieel welke automaat voedt: tik op <b>🔌 Kabel trekken</b> om ze te verbinden, of kies het bij een automaat. Alles staat meteen in het ééndraadschema.'}</p>
+        ? (kabelVan ? `Tik nu op de automaten of differentiëlen die <b>${esc(code.get(kabelVan) || '')}</b> voedt. Tik een differentieel dat al aan deze kabel hangt nog eens aan om vanaf dat differentieel verder te gaan. Tik op <b>🔌 Kabel trekken</b> als je klaar bent.` : 'Tik op het <b>differentieel</b> waar de kabel vertrekt.')
+        : 'Zet differentiëlen en automaten waar je wil, zoals in de echte kast: sleep ze met je vinger naar hun plaats. De gekleurde kabels tonen welke differentieel welke automaat voedt: tik op <b>🔌 Kabel trekken</b> om ze te verbinden, of kies het bij een automaat. Alles staat meteen in het ééndraadschema.'}</p>
       <div class="km-kast">${rijen.join('')}<svg class="km-kabels" aria-hidden="true"></svg></div>
       <div class="km-overzicht"><b>Overzicht</b>${fasen ? `<span class="km-info"> · ${fasen}</span>` : ''}<table><tr><th>Kring</th><th>Zekering</th><th>Gevoed door</th>${driefasig(p) ? '<th>Fase</th>' : ''}<th>Wat staat erop</th><th></th></tr>
         ${kringen.map(({ n: kr, ouder }) => `<tr data-id="${kr.id}"><td><b>${esc(code.get(kr.id) || '')}</b> ${esc(kr.naam || '')}</td><td>${kr.automaat.polen}P ${esc(kr.automaat.curve)}${kr.automaat.stroom}A</td>
@@ -251,24 +268,28 @@ function klik(e) {
   const d = b.dataset;
   if (d.id && kabelModus) {
     const z = zoek(staat.project, d.id);
-    if (!kabelVan || d.id === kabelVan) { kabelVan = z?.ding && isGroep(z.ding) && kabelVan !== d.id ? d.id : null; teken(); return; }
-    wijzig((p) => { vast(p, d.id); verplaatsNaar(p, d.id, kabelVan); });
+    const groep = z?.ding && isGroep(z.ding);
+    // Een differentieel dat al aan de kabel hangt, nog eens aantikken: de kabel loopt verder vanaf dat differentieel
+    // (differentieel → differentieel → automaten).
+    const hangtAan = kabelVan && zoek(staat.project, kabelVan)?.ding?.kinderen?.some((k) => k.id === d.id);
+    if (!kabelVan || d.id === kabelVan || (groep && hangtAan)) { kabelVan = groep && kabelVan !== d.id ? d.id : null; teken(); return; }
+    kastWijzig((p) => { vast(p, d.id); verplaatsNaar(p, d.id, kabelVan); });
     return;
   }
   if (d.id) { gekozen = d.id; teken(); return; }
   if (b.id === 'km-kabel') { kabelModus = !kabelModus; kabelVan = kabelModus && gekozen && isGroep(zoek(staat.project, gekozen)?.ding || {}) ? gekozen : null; teken(); return; }
-  if (d.schuif) { wijzig((p) => verplaats(p, gekozen, { stap: Number(d.schuif) })); return; }
+  if (d.schuif) { kastWijzig((p) => verplaats(p, gekozen, { stap: Number(d.schuif) })); return; }
   if (b.id === 'km-rij') { wijzig((p) => { p.kastRijen = aantalRijen(p) + 1; }); return; }
   if (b.id === 'km-schema') { naarTab('eendraad'); return; }
   if (d.rijweg) { wijzig((p) => { p.kastRijen = Math.max(1, aantalRijen(p) - 1); }); return; }
   if (d.diff) {
     const rij = Number(d.diff);
     const g = nieuwDifferentieel({ kast: { rij, plek: laatstePlek(staat.project, rij) } });
-    wijzig((p) => { p.kinderen.push(g); });
+    kastWijzig((p) => { p.kinderen.push(g); });
     gekozen = g.id; teken(); return;
   }
   if (d.auto || d.onder) {
-    wijzig((p) => {
+    kastWijzig((p) => {
       // Gevoed door: het gekozen differentieel, of hetzelfde als de gekozen automaat, of het eerste differentieel.
       const mods = alleModules(p);
       const keuze = mods.find((m) => m.n.id === (d.onder || gekozen));
@@ -300,8 +321,8 @@ function klik(e) {
 }
 
 function wijzigVeld(e) {
-  if (e.target.matches('[data-ouder]') && gekozen) { const doel = e.target.value; wijzig((p) => { vast(p, gekozen); verplaatsNaar(p, gekozen, doel); }); return; }
-  if (e.target.matches('[data-rij]') && gekozen) { const rij = Number(e.target.value); wijzig((p) => verplaats(p, gekozen, { rij })); return; }
+  if (e.target.matches('[data-ouder]') && gekozen) { const doel = e.target.value; kastWijzig((p) => { vast(p, gekozen); verplaatsNaar(p, gekozen, doel); }); return; }
+  if (e.target.matches('[data-rij]') && gekozen) { const rij = Number(e.target.value); kastWijzig((p) => verplaats(p, gekozen, { rij })); return; }
   const pad = e.target.dataset.pad;
   if (!pad || !gekozen) return;
   const ruw = e.target.value;
@@ -315,9 +336,60 @@ function wijzigVeld(e) {
   }, { sleutel: `kast:${gekozen}:${pad}` });
 }
 
+/** Een differentieel of automaat met de vinger (of muis) naar een andere plaats of rij slepen. */
+function sleepModules(el) {
+  let net = false; // na het slepen geen klik
+  el.addEventListener('pointerdown', (e) => {
+    const mod = e.target.closest('.km-kast .km-mod');
+    if (!mod || kabelModus || e.button > 0) return;
+    const id = mod.dataset.id;
+    const start = { x: e.clientX, y: e.clientY };
+    let spook = null;
+    const beweeg = (ev) => {
+      if (!spook) {
+        if (Math.hypot(ev.clientX - start.x, ev.clientY - start.y) < 8) return;
+        spook = mod.cloneNode(true);
+        spook.classList.add('km-spook');
+        document.body.append(spook);
+        mod.classList.add('km-weg');
+      }
+      ev.preventDefault();
+      spook.style.left = `${ev.clientX - spook.offsetWidth / 2}px`;
+      spook.style.top = `${ev.clientY - spook.offsetHeight / 2}px`;
+    };
+    const los = (ev) => {
+      window.removeEventListener('pointermove', beweeg);
+      window.removeEventListener('pointerup', los);
+      window.removeEventListener('pointercancel', los);
+      if (!spook) return;
+      spook.remove();
+      mod.classList.remove('km-weg');
+      net = true;
+      setTimeout(() => { net = false; }, 0);
+      const onder = document.elementFromPoint(ev.clientX, ev.clientY);
+      const rail = onder?.closest('.km-rail') || onder?.closest('.km-rij')?.querySelector('.km-rail');
+      if (!rail) return;
+      const rij = Number(rail.dataset.rij);
+      const andere = [...rail.querySelectorAll('.km-mod')].filter((m) => m.dataset.id !== id);
+      let naar = andere.length;
+      for (let i = 0; i < andere.length; i++) {
+        const r = andere[i].getBoundingClientRect();
+        if (ev.clientY < r.bottom + 30 && ev.clientX < r.left + r.width / 2) { naar = i; break; }
+      }
+      gekozen = id;
+      kastWijzig((p) => verplaats(p, id, { rij, naar }));
+    };
+    window.addEventListener('pointermove', beweeg, { passive: false });
+    window.addEventListener('pointerup', los);
+    window.addEventListener('pointercancel', los);
+  });
+  el.addEventListener('click', (e) => { if (net) { e.stopImmediatePropagation(); e.preventDefault(); } }, true);
+}
+
 export function startKast({ tab }) {
   naarTab = tab;
   const el = $('#tab-kast');
+  sleepModules(el);
   el.addEventListener('click', klik);
   el.addEventListener('change', wijzigVeld);
   opWijziging(() => { if (staat.tab === 'kast') teken(); });
