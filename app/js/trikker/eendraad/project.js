@@ -48,6 +48,7 @@ function beveiliging(b, { nummeren = false, naam = '', letter = '', id, nieuwePa
   if (soort !== 'differentieel' && b.curve) p.Uitschakelcurve = b.curve;
   if (Number(b.onderbreking)) p.Kortsluitstroom = String(b.onderbreking);
   if (b.eenheid) p.StroomsterkteEenheid = b.eenheid;
+  if (b.fase) p.Fase = b.fase; // L1, L2 of L3: op welke fase de kring zit (zoals in Trikker)
   if (naam) p.NaamKring = naam;
   if (letter) p.VasteLetter = letter;
   if (nieuwePagina) p.StartNieuwePagina = 'Ja';

@@ -1,7 +1,8 @@
-// Het tabblad Verdeelkast: de kast met zijn rijen, per rij de differentiëlen met de automaten die ze beschermen.
-// Alles wat je hier doet, staat meteen in het ééndraadschema: een differentieel is een groep, een automaat een kring.
+// Het tabblad Verdeelkast: de kast met zijn rijen, waarop differentiëlen en automaten vrij naast elkaar staan, met
+// gekleurde kabels van elk differentieel naar wat het voedt. Alles staat meteen in het ééndraadschema: een
+// differentieel is een groep, een automaat een kring; de kabel bepaalt in welke groep een kring zit.
 import { staat, wijzig, opWijziging } from './staat.js';
-import { nieuwDifferentieel, nieuweKring, nieuwItem, codes, zoek, verwijder } from './model.js';
+import { nieuwDifferentieel, nieuweKring, nieuwItem, codes, zoek, verwijder, verplaatsNaar } from './model.js';
 import { controleer, meldingenVoor } from './regels.js';
 import { itemNaam } from './catalogus.js';
 
@@ -26,32 +27,58 @@ const icoonVan = (item) => SNEL.find((s) => s.sleutel === sleutelVan(item))?.ic 
 
 let gekozen = null;
 let naarTab = () => {};
+let kabelModus = false; // "Kabel trekken": eerst een differentieel, dan de automaten die het voedt
+let kabelVan = null;
 
 const isGroep = (n) => n.soort !== 'kring';
-const rijVan = (n) => n.kastRij || 1;
-const aantalRijen = (p) => Math.max(p.kastRijen || 1, ...p.kinderen.map(rijVan));
 
-/** De groepen van één rij: een groep met zijn kringen, en daarna de groepen die erin zitten; losse kringen apart. */
-function groepen(p, rij) {
+/**
+ * Alle modules van de kast (differentiëlen en automaten, ook diep in de boom), met hun rij en plaats.
+ * Elke module staat vrij in de kast (zoals op een echte rail); welke differentieel ze voedt, volgt uit de boom.
+ * Zonder eigen plaats komt een module na zijn differentieel, op dezelfde rij (zoals vroeger).
+ */
+function alleModules(p) {
   const uit = [];
-  let los = null;
-  const voegGroepToe = (g, ouder) => {
-    uit.push({ groep: g, ouder, kringen: g.kinderen.filter((k) => k.soort === 'kring') });
-    for (const k of g.kinderen) if (isGroep(k)) voegGroepToe(k, g);
-  };
-  for (const n of p.kinderen.filter((x) => rijVan(x) === rij)) {
-    if (isGroep(n)) { los = null; voegGroepToe(n, null); } else {
-      if (!los) { los = { groep: null, ouder: null, kringen: [] }; uit.push(los); }
-      los.kringen.push(n);
+  let volg = 0;
+  const loop = (lijst, ouder, ouderRij) => {
+    for (const n of lijst) {
+      const rij = n.kast?.rij ?? n.kastRij ?? ouderRij ?? 1;
+      uit.push({ n, ouder, rij, plek: n.kast?.plek ?? Infinity, volg: volg++ });
+      if (isGroep(n)) loop(n.kinderen, n, rij);
     }
-  }
+  };
+  loop(p.kinderen, null, null);
   return uit;
 }
+const opVolgorde = (a, b) => (a.plek - b.plek) || (a.volg - b.volg);
+const aantalRijen = (p) => Math.max(p.kastRijen || 1, ...alleModules(p).map((m) => m.rij));
+const driefasig = (p) => String(p.aansluiting?.net || '').startsWith('3') || alleModules(p).some((m) => isGroep(m.n) && Number(m.n.polen) >= 3);
+
+/** Een module naar een andere rij of een plaats opschuiven; de rij krijgt daarna vaste plaatsen 0, 1, 2, … */
+function verplaats(p, id, { rij, stap = 0 }) {
+  const mods = alleModules(p);
+  const m = mods.find((x) => x.n.id === id);
+  if (!m) return;
+  const naarRij = rij ?? m.rij;
+  const huidig = mods.filter((x) => x.rij === m.rij).sort(opVolgorde);
+  const lijst = mods.filter((x) => x.rij === naarRij && x.n.id !== id).sort(opVolgorde);
+  const index = naarRij === m.rij ? Math.max(0, Math.min(lijst.length, huidig.indexOf(m) + stap)) : lijst.length;
+  // Wat nog op de oude rij staat, krijgt ook een vaste plaats (anders zou het met zijn differentieel mee verhuizen).
+  if (naarRij !== m.rij) huidig.filter((x) => x !== m).forEach((x, i) => { x.n.kast = { rij: m.rij, plek: i }; });
+  lijst.splice(index, 0, m);
+  lijst.forEach((x, i) => { x.n.kast = { rij: naarRij, plek: i }; });
+}
+/** Een module een vaste plaats geven, zodat ze niet verschuift als haar kabel naar een ander differentieel gaat. */
+function vast(p, id) {
+  const m = alleModules(p).find((x) => x.n.id === id);
+  if (m && !Number.isFinite(m.plek)) verplaats(p, id, { rij: m.rij, stap: 0 });
+}
+const laatstePlek = (p, rij) => Math.max(-1, ...alleModules(p).filter((m) => m.rij === rij && Number.isFinite(m.plek)).map((m) => m.plek)) + 1;
 
 function kleuren(p) {
   const m = new Map();
   let i = 0;
-  for (let r = 1; r <= aantalRijen(p); r++) for (const g of groepen(p, r)) if (g.groep) m.set(g.groep.id, KLEUREN[i++ % KLEUREN.length]);
+  for (const x of alleModules(p).sort((a, b) => (a.rij - b.rij) || opVolgorde(a, b))) if (isGroep(x.n)) m.set(x.n.id, KLEUREN[i++ % KLEUREN.length]);
   return m;
 }
 
@@ -70,36 +97,75 @@ function teken() {
   const fouten = (id) => meldingenVoor(meldingen, id).filter((m) => m.niveau !== 'info');
   if (gekozen && !zoek(p, gekozen)?.ding?.kinderen && !zoek(p, gekozen)?.ding?.automaat) gekozen = null;
   const h = p.hoofd;
+  const mods = alleModules(p);
   const rijen = [];
   for (let r = 1; r <= aantalRijen(p); r++) {
-    const gs = groepen(p, r);
-    const inhoud = gs.map((g) => {
-      const k = g.groep ? kleur.get(g.groep.id) : '#9aa4b1';
-      const label = g.groep ? `${code.get(g.groep.id) || ''} ${groepTekst(g.groep)}${g.ouder ? ` (onder ${code.get(g.ouder.id)})` : ''} · ${g.kringen.length} kring${g.kringen.length === 1 ? '' : 'en'}` : 'zonder differentieel';
-      const mods = [
-        g.groep ? `<button class="km-mod km-diff${gekozen === g.groep.id ? ' km-aan' : ''}" data-id="${g.groep.id}"><span class="km-test"></span><i class="km-hendel"></i><b>${esc(groepTekst(g.groep))}</b><small>${g.groep.polen}P ${g.groep.stroom}A${g.groep.type ? `<br>type ${esc(g.groep.type)}` : ''}</small><span class="km-letter">${esc(code.get(g.groep.id) || '')}</span></button>` : '',
-        ...g.kringen.map((kr) => `<button class="km-mod${gekozen === kr.id ? ' km-aan' : ''}${fouten(kr.id).length ? ' km-let' : ''}" data-id="${kr.id}" title="${esc(kr.naam || '')}"><i class="km-hendel"></i><b>${esc(kr.automaat.curve)}${kr.automaat.stroom}</b><small>${kr.automaat.polen}P</small><span class="km-letter">${esc(code.get(kr.id) || '')}</span></button>`),
-      ].join('');
-      return `<div class="km-groep" style="--k:${k}" data-label="${esc(label)}">${mods}<button class="km-plus" data-plus="${g.groep ? g.groep.id : ''}" data-rij="${r}" title="Automaat toevoegen">+</button></div>`;
+    const opRij = mods.filter((m) => m.rij === r).sort(opVolgorde);
+    const inhoud = opRij.map(({ n, ouder }) => {
+      const k = ouder ? kleur.get(ouder.id) : '#9aa4b1';
+      const klasse = `${gekozen === n.id ? ' km-aan' : ''}${kabelVan === n.id ? ' km-bron' : ''}`;
+      if (isGroep(n)) {
+        return `<button class="km-mod km-diff${klasse}" data-id="${n.id}" style="--k:${k};--eigen:${kleur.get(n.id)}"><span class="km-test"></span><i class="km-hendel"></i><b>${esc(groepTekst(n))}</b><small>${n.polen}P ${n.stroom}A${n.type ? `<br>type ${esc(n.type)}` : ''}</small><span class="km-kleur"></span><span class="km-letter">${esc(code.get(n.id) || '')}</span></button>`;
+      }
+      const fase = n.automaat.fase ? `<em class="km-fase">${esc(n.automaat.fase)}</em>` : '';
+      return `<button class="km-mod${klasse}${fouten(n.id).length ? ' km-let' : ''}" data-id="${n.id}" style="--k:${k}" title="${esc(n.naam || '')}">${fase}<i class="km-hendel"></i><b>${esc(n.automaat.curve)}${n.automaat.stroom}</b><small>${n.automaat.polen}P</small><span class="km-kleur"></span><span class="km-letter">${esc(code.get(n.id) || '')}</span></button>`;
     }).join('');
     rijen.push(`<div class="km-rij"><div class="km-rijkop"><b>Rij ${r}</b>
-      <span class="km-rechts"><button data-diff="${r}">+ Differentieel</button><button data-auto="${r}">+ Automaat</button>${r === aantalRijen(p) && r > 1 && !gs.length ? `<button data-rijweg="${r}">Rij weg</button>` : ''}</span></div>
-      <div class="km-rail">${inhoud || '<span class="km-leeg">Lege rij: tik op <b>+ Differentieel</b>.</span>'}</div></div>`);
+      <span class="km-rechts"><button data-diff="${r}">+ Differentieel</button><button data-auto="${r}">+ Automaat</button>${r === aantalRijen(p) && r > 1 && !opRij.length ? `<button data-rijweg="${r}">Rij weg</button>` : ''}</span></div>
+      <div class="km-rail">${inhoud || '<span class="km-leeg">Lege rij: tik op <b>+ Differentieel</b> of <b>+ Automaat</b>.</span>'}</div></div>`);
   }
-  const kringen = [];
-  for (let r = 1; r <= aantalRijen(p); r++) for (const g of groepen(p, r)) for (const kr of g.kringen) kringen.push({ kr, g });
+  const kringen = mods.filter((m) => !isGroep(m.n)).sort((a, b) => (a.rij - b.rij) || opVolgorde(a, b));
+  const fasen = driefasig(p) ? ['L1', 'L2', 'L3'].map((f) => `${f}: ${kringen.filter((m) => m.n.automaat.fase === f).length}`).join(' · ') + ` · zonder fase: ${kringen.filter((m) => !m.n.automaat.fase).length}` : '';
   $('#tab-kast').innerHTML = `<div class="km">
     <div class="km-links">
       <div class="km-kop"><h2>Verdeelkast</h2><span class="km-info">Hoofdschakelaar ${esc(h.polen)}P ${esc(h.stroom)} A${h.beveiliging === 'differentieel' ? ` · Δ${esc(h.gevoeligheid)} mA` : ''}</span>
-        <span class="km-rechts"><button id="km-rij">+ Rij</button><button class="km-hoofd" id="km-schema">Naar ééndraadschema</button></span></div>
-      <p class="km-uitleg">Tik op <b>+ Differentieel</b> en daarna op <b>+</b> om er automaten onder te zetten. Tik op een automaat om te kiezen wat erop komt. Alles staat meteen in het ééndraadschema.</p>
-      <div class="km-kast">${rijen.join('')}</div>
-      <div class="km-overzicht"><b>Overzicht</b><table><tr><th>Kring</th><th>Zekering</th><th>Achter</th><th>Wat staat erop</th><th></th></tr>
-        ${kringen.map(({ kr, g }) => `<tr data-id="${kr.id}"><td><b>${esc(code.get(kr.id) || '')}</b> ${esc(kr.naam || '')}</td><td>${kr.automaat.polen}P ${esc(kr.automaat.curve)}${kr.automaat.stroom}A</td>
-          <td>${g.groep ? `<span style="color:${kleur.get(g.groep.id)};font-weight:600">${esc(code.get(g.groep.id) || '')} ${esc(groepTekst(g.groep))}</span>` : '—'}</td>
-          <td>${samenvatting(kr) || '—'}</td><td>${fouten(kr.id).length ? '⚠️' : '✓'}</td></tr>`).join('') || '<tr><td colspan="5" class="km-leeg">Nog geen kringen.</td></tr>'}</table></div>
+        <span class="km-rechts"><button id="km-kabel" class="${kabelModus ? 'km-hoofd' : ''}">🔌 Kabel trekken</button><button id="km-rij">+ Rij</button><button class="km-hoofd" id="km-schema">Naar ééndraadschema</button></span></div>
+      <p class="km-uitleg">${kabelModus
+        ? (kabelVan ? `Tik nu op de automaten (of differentiëlen) die <b>${esc(code.get(kabelVan) || '')}</b> voedt. Tik op <b>🔌 Kabel trekken</b> als je klaar bent.` : 'Tik op het <b>differentieel</b> waar de kabel vertrekt.')
+        : 'Zet differentiëlen en automaten waar je wil, zoals in de echte kast. De gekleurde kabels tonen welke differentieel welke automaat voedt: tik op <b>🔌 Kabel trekken</b> om ze te verbinden, of kies het bij een automaat. Alles staat meteen in het ééndraadschema.'}</p>
+      <div class="km-kast">${rijen.join('')}<svg class="km-kabels" aria-hidden="true"></svg></div>
+      <div class="km-overzicht"><b>Overzicht</b>${fasen ? `<span class="km-info"> · ${fasen}</span>` : ''}<table><tr><th>Kring</th><th>Zekering</th><th>Gevoed door</th>${driefasig(p) ? '<th>Fase</th>' : ''}<th>Wat staat erop</th><th></th></tr>
+        ${kringen.map(({ n: kr, ouder }) => `<tr data-id="${kr.id}"><td><b>${esc(code.get(kr.id) || '')}</b> ${esc(kr.naam || '')}</td><td>${kr.automaat.polen}P ${esc(kr.automaat.curve)}${kr.automaat.stroom}A</td>
+          <td>${ouder ? `<span style="color:${kleur.get(ouder.id)};font-weight:600">${esc(code.get(ouder.id) || '')} ${esc(groepTekst(ouder))}</span>` : 'hoofdschakelaar'}</td>
+          ${driefasig(p) ? `<td>${esc(kr.automaat.fase || '—')}</td>` : ''}<td>${samenvatting(kr) || '—'}</td><td>${fouten(kr.id).length ? '⚠️' : '✓'}</td></tr>`).join('') || '<tr><td colspan="6" class="km-leeg">Nog geen kringen.</td></tr>'}</table></div>
     </div>
     <aside class="km-paneel">${paneel(p, code, kleur, fouten)}</aside></div>`;
+  requestAnimationFrame(() => tekenKabels(mods, kleur));
+}
+
+/** De kabels: van elk differentieel naar de modules die het voedt (boogje boven de rail, of naar een andere rij). */
+function tekenKabels(mods, kleur) {
+  const kast = $('#tab-kast .km-kast');
+  const svg = kast?.querySelector('.km-kabels');
+  if (!svg) return;
+  const basis = kast.getBoundingClientRect();
+  svg.setAttribute('width', kast.scrollWidth);
+  svg.setAttribute('height', kast.scrollHeight);
+  const vak = (id) => {
+    const el = kast.querySelector(`[data-id="${CSS.escape(id)}"]`);
+    if (!el) return null;
+    const r = el.getBoundingClientRect();
+    return { x: r.left - basis.left + r.width / 2, boven: r.top - basis.top, onder: r.bottom - basis.top + 24 }; // onder de letter
+  };
+  const paden = [];
+  for (const { n, ouder } of mods) {
+    if (!ouder) continue;
+    const a = vak(ouder.id);
+    const b = vak(n.id);
+    if (!a || !b) continue;
+    const k = kleur.get(ouder.id);
+    let d;
+    if (Math.abs(a.boven - b.boven) < 5) {
+      const hoog = 18 + Math.min(40, Math.abs(b.x - a.x) / 8);
+      d = `M${a.x} ${a.boven} C${a.x} ${a.boven - hoog} ${b.x} ${b.boven - hoog} ${b.x} ${b.boven}`;
+    } else if (b.boven > a.boven) {
+      d = `M${a.x} ${a.onder} C${a.x} ${a.onder + 50} ${b.x} ${b.boven - 50} ${b.x} ${b.boven}`;
+    } else {
+      d = `M${a.x} ${a.boven} C${a.x} ${a.boven - 50} ${b.x} ${b.onder + 50} ${b.x} ${b.onder}`;
+    }
+    paden.push(`<path d="${d}" stroke="${k}"/><circle cx="${b.x}" cy="${Math.abs(a.boven - b.boven) < 5 || b.boven > a.boven ? b.boven : b.onder}" r="3.5" fill="${k}"/>`);
+  }
+  svg.innerHTML = paden.join('');
 }
 
 export function samenvatting(kr) {
@@ -131,7 +197,7 @@ function paneel(p, code, kleur, fouten) {
       ${veld('Type', keuze('type', ['A', 'AC', 'B', 'F'], knoop.type))}
       ${veld('Stroom', keuze('stroom', [25, 40, 63, 80], knoop.stroom, ' A'))}
       ${veld('Polen', keuze('polen', [2, 4], knoop.polen, 'P'))}
-      ${p.kinderen.includes(knoop) ? veld('Op rij', keuze('kastRij', Array.from({ length: aantalRijen(p) + 1 }, (_, i) => i + 1), rijVan(knoop))) : ''}
+      ${plaatsVelden(p, knoop, code)}
       <div class="km-knoppen2"><button data-onder="${knoop.id}">+ Automaat eronder</button><button data-schema="${knoop.id}">Toon in schema</button><button class="km-gevaar" data-wis="${knoop.id}">Verwijderen</button></div>`;
   }
   const a = knoop.automaat;
@@ -144,12 +210,26 @@ function paneel(p, code, kleur, fouten) {
     ${veld('Curve', keuze('automaat.curve', ['B', 'C', 'D'], a.curve))}
     ${veld('Polen', keuze('automaat.polen', [1, 2, 3, 4], a.polen, 'P'))}
     ${veld('Kabel', keuze('kabel.sectie', [1.5, 2.5, 4, 6, 10, 16], knoop.kabel.sectie, ' mm²'))}
+    ${driefasig(p) && Number(a.polen) < 3 ? veld('Fase', `<select data-pad="automaat.fase">${['', 'L1', 'L2', 'L3'].map((f) => `<option value="${f}"${(a.fase || '') === f ? ' selected' : ''}>${f || '—'}</option>`).join('')}</select>`) : ''}
+    ${plaatsVelden(p, knoop, code)}
     <h4>Wat staat op deze zekering</h4>
     <ul class="km-items">${[...tel.entries()].map(([s, its]) => `<li><span>${icoonVan(its[0])}</span>${its.length}× ${esc(new Set(its.map(itemNaam)).size > 1 ? SNEL.find((x) => x.sleutel === s)?.naam || itemNaam(its[0]) : itemNaam(its[0]))}
       <button data-min="${esc(s)}" title="Eén minder">−</button><button data-meer="${esc(s)}" title="Eén meer">+</button></li>`).join('') || '<li class="km-leeg">Nog niets: tik hieronder wat erop komt.</li>'}</ul>
     <div class="km-snel">${SNEL.map((s) => `<button data-voeg="${esc(s.sleutel)}">${s.ic} ${esc(s.naam)}</button>`).join('')}</div>
     ${w.length ? w.map((m) => `<div class="km-waarsch">⚠️ ${esc(m.tekst)}</div>`).join('') : '<div class="km-ok">✓ Geen problemen gevonden</div>'}
     <div class="km-knoppen2"><button data-schema="${knoop.id}">Toon in schema</button><button class="km-gevaar" data-wis="${knoop.id}">Verwijderen</button></div>`;
+}
+
+/** "Gevoed door" (de kabel naar dit differentieel), de rij en links/rechts schuiven. */
+function plaatsVelden(p, knoop, code) {
+  const mods = alleModules(p);
+  const m = mods.find((x) => x.n.id === knoop.id);
+  const binnen = (g) => g.id === knoop.id || (isGroep(knoop) && JSON.stringify(knoop.kinderen).includes(`"${g.id}"`));
+  const bronnen = mods.filter((x) => isGroep(x.n) && !binnen(x.n));
+  return `${veld('Gevoed door', `<select data-ouder>${[`<option value="hoofd"${!m?.ouder ? ' selected' : ''}>Hoofdschakelaar</option>`,
+    ...bronnen.map((x) => `<option value="${x.n.id}"${m?.ouder?.id === x.n.id ? ' selected' : ''}>${esc(code.get(x.n.id) || '')} ${esc(groepTekst(x.n))}${x.n.naam ? ` – ${esc(x.n.naam)}` : ''}</option>`)].join('')}</select>`)}
+    ${veld('Op rij', `<select data-rij>${Array.from({ length: aantalRijen(p) + 1 }, (_, i) => `<option value="${i + 1}"${m?.rij === i + 1 ? ' selected' : ''}>Rij ${i + 1}</option>`).join('')}</select>`)}
+    <div class="km-schuif"><button data-schuif="-1" title="Naar links">◀ Links</button><button data-schuif="1" title="Naar rechts">Rechts ▶</button></div>`;
 }
 
 /** De ouder van een knoop (of het project zelf). */
@@ -169,22 +249,36 @@ function klik(e) {
   const b = e.target.closest('button, tr[data-id]');
   if (!b) return;
   const d = b.dataset;
+  if (d.id && kabelModus) {
+    const z = zoek(staat.project, d.id);
+    if (!kabelVan || d.id === kabelVan) { kabelVan = z?.ding && isGroep(z.ding) && kabelVan !== d.id ? d.id : null; teken(); return; }
+    wijzig((p) => { vast(p, d.id); verplaatsNaar(p, d.id, kabelVan); });
+    return;
+  }
   if (d.id) { gekozen = d.id; teken(); return; }
+  if (b.id === 'km-kabel') { kabelModus = !kabelModus; kabelVan = kabelModus && gekozen && isGroep(zoek(staat.project, gekozen)?.ding || {}) ? gekozen : null; teken(); return; }
+  if (d.schuif) { wijzig((p) => verplaats(p, gekozen, { stap: Number(d.schuif) })); return; }
   if (b.id === 'km-rij') { wijzig((p) => { p.kastRijen = aantalRijen(p) + 1; }); return; }
   if (b.id === 'km-schema') { naarTab('eendraad'); return; }
   if (d.rijweg) { wijzig((p) => { p.kastRijen = Math.max(1, aantalRijen(p) - 1); }); return; }
   if (d.diff) {
-    const g = nieuwDifferentieel({ kastRij: Number(d.diff) });
+    const rij = Number(d.diff);
+    const g = nieuwDifferentieel({ kast: { rij, plek: laatstePlek(staat.project, rij) } });
     wijzig((p) => { p.kinderen.push(g); });
     gekozen = g.id; teken(); return;
   }
-  if (d.auto !== undefined || d.plus !== undefined || d.onder) {
-    const k = nieuweKring();
+  if (d.auto || d.onder) {
     wijzig((p) => {
-      const ouder = d.onder || d.plus ? knoopMet(p, d.onder || d.plus) : null;
-      if (ouder) ouder.kinderen.push(k); else { k.kastRij = Number(d.auto || d.rij); p.kinderen.push(k); }
+      // Gevoed door: het gekozen differentieel, of hetzelfde als de gekozen automaat, of het eerste differentieel.
+      const mods = alleModules(p);
+      const keuze = mods.find((m) => m.n.id === (d.onder || gekozen));
+      const ouder = keuze ? (isGroep(keuze.n) ? keuze.n : keuze.ouder) : mods.find((m) => isGroep(m.n))?.n || null;
+      const rij = d.auto ? Number(d.auto) : (keuze?.rij || 1);
+      const k = nieuweKring({ kast: { rij, plek: laatstePlek(p, rij) } });
+      if (ouder) ouder.kinderen.push(k); else p.kinderen.push(k);
+      gekozen = k.id;
     });
-    gekozen = k.id; teken(); return;
+    return;
   }
   if (d.voeg || d.meer) {
     const s = SNEL.find((x) => x.sleutel === (d.voeg || d.meer));
@@ -206,10 +300,12 @@ function klik(e) {
 }
 
 function wijzigVeld(e) {
+  if (e.target.matches('[data-ouder]') && gekozen) { const doel = e.target.value; wijzig((p) => { vast(p, gekozen); verplaatsNaar(p, gekozen, doel); }); return; }
+  if (e.target.matches('[data-rij]') && gekozen) { const rij = Number(e.target.value); wijzig((p) => verplaats(p, gekozen, { rij })); return; }
   const pad = e.target.dataset.pad;
   if (!pad || !gekozen) return;
   const ruw = e.target.value;
-  const waarde = pad === 'naam' || pad === 'beveiliging' || pad.endsWith('curve') || pad === 'type' ? ruw : Number(ruw);
+  const waarde = pad === 'naam' || pad === 'beveiliging' || pad.endsWith('curve') || pad.endsWith('fase') || pad === 'type' ? ruw : Number(ruw);
   wijzig((p) => {
     const k = knoopMet(p, gekozen);
     const delen = pad.split('.');
@@ -225,4 +321,5 @@ export function startKast({ tab }) {
   el.addEventListener('click', klik);
   el.addEventListener('change', wijzigVeld);
   opWijziging(() => { if (staat.tab === 'kast') teken(); });
+  window.addEventListener('resize', () => { if (staat.tab === 'kast') teken(); });
 }
