@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   nieuwProject, nieuwDifferentieel, nieuweKring, nieuwItem, voegKnoopToe, voegItemToe, verwijder, verschuif,
-  dupliceer, verplaatsNaar, codes, letter, leesProject, teBewaren, voorbeeldProject, zoek,
+  dupliceer, verplaatsNaar, codes, letter, leesProject, teBewaren, voorbeeldProject, zoek, rijen,
 } from '../app/js/model.js';
 
 test('letters voor kringen', () => {
@@ -125,4 +125,14 @@ test('oudere bestanden worden aangevuld', () => {
   assert.equal(p.kinderen[0].automaat.stroom, 20);
   assert.equal(p.kinderen[0].items[0].aarding, true);
   assert.equal(p.plannen.length, 1);
+});
+
+test('zelfde punt: twee wisselschakelaars en hun lamp krijgen één nummer', () => {
+  const k = nieuweKring();
+  const s1 = nieuwItem('schakelaar', { variant: 'wissel' });
+  const s2 = nieuwItem('schakelaar', { variant: 'wissel', zelfdePunt: true });
+  const l = nieuwItem('lichtpunt', { zelfdePunt: true });
+  const sc = nieuwItem('stopcontact');
+  k.items.push(s1, s2, l, sc);
+  assert.deepEqual(rijen(k).map((r) => r.length), [3, 1]);
 });

@@ -219,6 +219,8 @@ export function rijen(kring) {
   const uit = [];
   for (const item of kring.items) {
     const rij = uit.at(-1);
+    // "Zelfde punt": bv. de tweede wisselschakelaar of drukknop van een punt krijgt hetzelfde nummer (zoals in Tricity).
+    if (rij && item.zelfdePunt) { rij.push(item); continue; }
     if (rij && OP_RIJ.has(item.soort) && !item.eigenRij && item.plaatsing !== 'eigenRij' && item.plaatsing !== 'evenwijdig' && BEDIENING.has(rij[0].soort)) rij.push(item);
     else uit.push([item]);
   }
